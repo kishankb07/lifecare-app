@@ -15,7 +15,7 @@ import {
   LineChart, Line, AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine
 } from "recharts";
-import { FIREBASE_READY, signInGoogle, watchAuthState, signOutGoogle, pushToCloud, pullFromCloud } from "./firebase.js";
+import { FIREBASE_READY, signInGoogle, watchAuthState, signOutGoogle, pushToCloud, pullFromCloud, checkRedirectResult } from "./firebase.js";
 import {
   requestAlarmPermission, checkAlarmPermission, scheduleMedAlarm, cancelMedAlarm,
   syncAllAlarms, createNotificationChannel, startWebAlarmPoller, fireWebNotification, isNative
@@ -457,13 +457,16 @@ function LoginScreen({ onContinue, onGoogleSignedIn }) {
     setSigningIn(true);
     setAuthError("");
     try {
-      const user = await signInGoogle();
-      const cloudData = await pullFromCloud(user.uid);
-      onGoogleSignedIn(user, cloudData);
+      // signInGoogle() now uses signInWithRedirect — it redirects the whole page to Google.
+      // The page will reload when Google sends the user back, and
+      // checkRedirectResult() in App.jsx catches the signed-in user automatically.
+      await signInGoogle();
+      // Code here does NOT run — the page has already navigated to Google.
     } catch (e) {
       setAuthError("Sign-in failed: " + (e.message || "please try again"));
+      setSigningIn(false);
     }
-    setSigningIn(false);
+    // Do NOT call setSigningIn(false) here — page is navigating away
   };
 
   return (
@@ -1839,12 +1842,35 @@ export default function App() {
       setAppData(data);
       medsRef.current = data.medicines || [];
       setScreen("main");
-      // Re-register native alarms (covers reinstall / app-update scenarios where
-      // OS-level alarms were cleared but local data survived)
       if (isNative) { createNotificationChannel().then(() => syncAllAlarms(data.medicines || [])); }
     }
     setReady(true);
     requestAlarmPermission();
+
+    // ── IMPORTANT: Check if user just came back from Google sign-in redirect ──
+    // signInWithRedirect sends user to Google, then Google redirects them BACK to the app.
+    // When the app reloads after that redirect, we catch the result here.
+    if (FIREBASE_READY) {
+      checkRedirectResult().then(async (googleUser) => {
+        if (googleUser) {
+          setUser(googleUser);
+          // Try to restore existing cloud data for this user
+          try {
+            const cloudData = await pullFromCloud(googleUser.uid);
+            if (cloudData && cloudData.profile) {
+              setAppData(cloudData);
+              medsRef.current = cloudData.medicines || [];
+              if (isNative) syncAllAlarms(cloudData.medicines || []);
+            }
+          } catch (e) { /* no cloud data yet, that's fine */ }
+          // Go to setup if no profile exists yet
+          setScreen(prev => {
+            const localProfile = LS.load("profile");
+            return localProfile ? "main" : "setup";
+          });
+        }
+      }).catch(() => {});
+    }
   }, []);
 
   // ── Watch Firebase auth state (stays signed in across app restarts) ──
@@ -1903,8 +1929,7 @@ export default function App() {
   // Sign in from inside the app (e.g. guest user later wants to enable sync)
   const handleSignInRequest = async () => {
     try {
-      const googleUser = await signInGoogle();
-      setUser(googleUser);
+      await signInGoogle(); // redirects the page; result caught on reload
     } catch (e) { /* user cancelled or offline */ }
   };
 
