@@ -1,24 +1,35 @@
 // ═══════════════════════════════════════════════════════════════
 // firebase.js — Real Google Sign-In + Firestore Sync
-// Replace FIREBASE_CONFIG values with your own project (free)
-// Setup guide: see SyncScreen in App.jsx or FIREBASE_SETUP.md
+// FIXED: Uses signInWithRedirect (works on Android Chrome)
+//        instead of signInWithPopup (breaks on mobile)
 // ═══════════════════════════════════════════════════════════════
 import { initializeApp } from "firebase/app";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup,
-  signInWithCredential, onAuthStateChanged, signOut as fbSignOut
+  getAuth,
+  GoogleAuthProvider,
+  signInWithRedirect,
+  getRedirectResult,
+  onAuthStateChanged,
+  signOut as fbSignOut
 } from "firebase/auth";
-import { getFirestore, doc, setDoc, getDoc, serverTimestamp } from "firebase/firestore";
-import { Capacitor } from "@capacitor/core";
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  serverTimestamp
+} from "firebase/firestore";
 
+// ── PASTE YOUR FIREBASE CONFIG VALUES HERE ──
 export const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyC2DMoiPN0xzPOwOtgkyofzfOd_98zLV_A",
-  authDomain: "lifecareapp-630f3.firebaseapp.com",
-  projectId: "lifecareapp-630f3",
-  storageBucket: "lifecareapp-630f3.firebasestorage.app",
-  messagingSenderId: "23947518073",
-  appId: "1:23947518073:web:1bd8476345b35880a7b4a8",
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_PROJECT.appspot.com",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID",
 };
+// ────────────────────────────────────────────
 
 export const FIREBASE_READY = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
 
@@ -29,33 +40,58 @@ if (FIREBASE_READY) {
   db = getFirestore(app);
 }
 
-// ── Google Sign-In (web popup; on native Android this opens Chrome Custom Tab) ──
+// ── Trigger Google redirect sign-in (works on Android Chrome without popup errors) ──
 export async function signInGoogle() {
   if (!FIREBASE_READY) throw new Error("Firebase not configured yet");
   const provider = new GoogleAuthProvider();
-  const result = await signInWithPopup(auth, provider);
-  return result.user; // { uid, email, displayName, photoURL }
+  provider.addScope("email");
+  provider.addScope("profile");
+  // signInWithRedirect does NOT open a popup — it redirects the whole page
+  // to Google, user signs in, then Google redirects back to the app
+  // This avoids ALL the sessionStorage/popup/partitioned-storage errors on mobile
+  await signInWithRedirect(auth, provider);
+  // Note: this function doesn't return a user — it redirects the page.
+  // The user is retrieved via checkRedirectResult() when the app loads after redirect.
 }
 
+// ── Call this ONCE when the app first loads — it catches the user coming back from Google ──
+// Returns the signed-in user object if coming back from a redirect, or null otherwise
+export async function checkRedirectResult() {
+  if (!FIREBASE_READY) return null;
+  try {
+    const result = await getRedirectResult(auth);
+    if (result && result.user) {
+      return result.user; // { uid, email, displayName, photoURL }
+    }
+  } catch (e) {
+    console.error("Redirect result error:", e.message);
+  }
+  return null;
+}
+
+// ── Watch auth state changes (user stays logged in across app restarts) ──
 export function watchAuthState(callback) {
   if (!FIREBASE_READY) return () => {};
   return onAuthStateChanged(auth, callback);
 }
 
+// ── Sign out from Google account ──
 export async function signOutGoogle() {
   if (!FIREBASE_READY) return;
   await fbSignOut(auth);
 }
 
-// ── Push local data to Firestore (call when user taps "Sync Now") ──
+// ── Push all local data to Firestore (call when user taps "Backup Now") ──
 export async function pushToCloud(uid, appData) {
   if (!FIREBASE_READY || !uid) throw new Error("Not signed in or Firebase not configured");
   const ref = doc(db, "users", uid);
-  await setDoc(ref, { ...appData, updatedAt: serverTimestamp() }, { merge: false });
+  // Remove null/undefined before saving
+  const clean = JSON.parse(JSON.stringify(appData));
+  await setDoc(ref, { ...clean, updatedAt: serverTimestamp() }, { merge: false });
   return true;
 }
 
-// ── Pull cloud data down (call on login to restore data on a new device) ──
+// ── Pull cloud data to phone (call to restore data on a new device) ──
 export async function pullFromCloud(uid) {
   if (!FIREBASE_READY || !uid) throw new Error("Not signed in or Firebase not configured");
   const ref = doc(db, "users", uid);
