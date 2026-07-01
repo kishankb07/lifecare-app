@@ -1,0 +1,16 @@
+{
+  "appId": "com.lifecare.app",
+  "appName": "Life Care",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon",
+      "iconColor": "#1A56DB",
+      "sound": "beep.wav"
+    }
+  }
+}
