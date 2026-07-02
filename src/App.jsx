@@ -433,7 +433,7 @@ const EmptyState = ({ emoji, title, subtitle, onAction, actionLabel }) => (
 // ═══════════════════════════════════════════════════════════════
 // 🔐 LOGIN SCREEN
 // ═══════════════════════════════════════════════════════════════
-function LoginScreen({ onContinue, onGoogleSignedIn }) {
+function LoginScreen({ onContinue, onGoogleSignedIn, existingProfile }) {
   const [notifStatus, setNotifStatus] = useState("default");
   const [online, setOnline] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
@@ -542,11 +542,20 @@ function LoginScreen({ onContinue, onGoogleSignedIn }) {
           {signingIn ? "Signing in…" : FIREBASE_READY ? "Sign in with Google" : "Continue with Google (setup needed)"}
         </button>
 
-        <button onClick={() => onContinue("guest")}
-          className="w-full py-4 rounded-2xl font-bold text-base text-white flex items-center justify-center gap-2"
-          style={{ backgroundColor: C.primary }}>
-          👤 Continue Without Account (offline only)
-        </button>
+        {/* Fast re-entry for returning users */}
+        {existingProfile ? (
+          <button onClick={() => onContinue("existing")}
+            className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2"
+            style={{ backgroundColor: C.primary, color: "white" }}>
+            ▶️ Continue as {existingProfile.name}
+          </button>
+        ) : (
+          <button onClick={() => onContinue("guest")}
+            className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2"
+            style={{ backgroundColor: C.primary, color: "white" }}>
+            👤 Continue Without Account (offline only)
+          </button>
+        )}
 
         {!FIREBASE_READY && (
           <p className="text-xs text-center px-2" style={{ color: C.muted }}>
@@ -877,6 +886,7 @@ function MedicinesScreen({ appData, updateData }) {
   const [slot, setSlot] = useState("all");
   const [showAdd, setShowAdd] = useState(false);
   const [viewMed, setViewMed] = useState(null);
+  const [editMed, setEditMed] = useState(null);   // ← NEW: medicine being edited
   const { medicines } = appData;
   const active = medicines.filter(m => m.status === "active");
   const slotMeds = id => active.filter(m => m.timing?.includes(id));
@@ -887,20 +897,38 @@ function MedicinesScreen({ appData, updateData }) {
     const updated = medicines.map(m => m.id === id ? { ...m, takenToday: !m.takenToday } : m);
     updateData("medicines", updated);
     const med = medicines.find(m => m.id === id);
-    if (med && !med.takenToday && !isNative) {
-      // Native already shows the OS alarm notification; only toast on web fallback
-      fireWebNotification("✅ Medicine Taken — Life Care", `${med.name} marked as taken. Great job!`);
+    if (med && !med.takenToday) {
+      fireWebNotification("✅ Medicine Taken — Life Care", `${med.name} marked as taken!`);
     }
   };
 
   const addMed = async med => {
     const newMed = { ...med, id: genId(), status: "active", takenToday: false };
     updateData("medicines", [...medicines, newMed]);
-    if (newMed.reminderEnabled) await scheduleMedAlarm(newMed); // registers real OS-level alarm
+    if (newMed.reminderEnabled) await scheduleMedAlarm(newMed);
     setShowAdd(false);
   };
+
+  // ── SAVE EDITS to an existing medicine ──
+  const saveEdit = async updatedFields => {
+    const updated = medicines.map(m =>
+      m.id === editMed.id ? { ...m, ...updatedFields } : m
+    );
+    updateData("medicines", updated);
+    // Re-schedule alarm with new time if reminder is enabled
+    const merged = { ...editMed, ...updatedFields };
+    if (merged.reminderEnabled) {
+      await cancelMedAlarm(merged.id);
+      await scheduleMedAlarm(merged);
+    } else {
+      await cancelMedAlarm(merged.id);
+    }
+    setEditMed(null);
+    setViewMed(null);
+  };
+
   const deleteMed = async id => {
-    await cancelMedAlarm(id); // remove its native alarm too
+    await cancelMedAlarm(id);
     updateData("medicines", medicines.map(m => m.id === id ? { ...m, status: "deleted" } : m));
     setViewMed(null);
   };
@@ -940,13 +968,16 @@ function MedicinesScreen({ appData, updateData }) {
             {display.map(med => {
               const cat = MED_CATS.find(c => c.id === med.category);
               return (
-                <Card key={med.id} className="p-4" style={{ opacity: med.takenToday ? 0.7 : 1 }}>
+                <Card key={med.id} className="p-4" style={{ opacity: med.takenToday ? 0.75 : 1 }}>
                   <div className="flex items-center gap-3">
+                    {/* Left: tap to mark taken */}
                     <button onClick={() => toggleTaken(med.id)}
                       className="w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 text-2xl"
                       style={{ backgroundColor: med.takenToday ? C.successLt : C.primaryLt, border: `2px solid ${med.takenToday ? C.success : C.border}` }}>
                       {med.takenToday ? "✅" : med.emoji || cat?.emoji || "💊"}
                     </button>
+
+                    {/* Middle: tap to view details */}
                     <div className="flex-1 min-w-0" onClick={() => setViewMed(med)} style={{ cursor: "pointer" }}>
                       <p className="font-bold text-sm" style={{ color: C.text, textDecoration: med.takenToday ? "line-through" : "none" }}>{med.name}</p>
                       <p className="text-xs" style={{ color: C.muted }}>{med.dose} · {med.foodTiming}</p>
@@ -961,7 +992,13 @@ function MedicinesScreen({ appData, updateData }) {
                         )}
                       </div>
                     </div>
-                    <ChevronRight size={16} style={{ color: C.muted }} />
+
+                    {/* Right: edit button */}
+                    <button onClick={() => { setEditMed(med); setViewMed(null); }}
+                      className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
+                      style={{ backgroundColor: C.primaryLt }}>
+                      <Edit2 size={15} style={{ color: C.primary }} />
+                    </button>
                   </div>
                 </Card>
               );
@@ -969,40 +1006,72 @@ function MedicinesScreen({ appData, updateData }) {
           </div>}
       </div>
 
+      {/* ADD medicine modal */}
       <Modal open={showAdd} onClose={() => setShowAdd(false)} title="Add New Medicine">
         <AddMedForm onSave={addMed} onCancel={() => setShowAdd(false)} />
       </Modal>
 
-      <Modal open={!!viewMed} onClose={() => setViewMed(null)} title="Medicine Details">
-        {viewMed && (
+      {/* VIEW medicine detail modal */}
+      <Modal open={!!viewMed && !editMed} onClose={() => setViewMed(null)} title="Medicine Details">
+        {viewMed && !editMed && (
           <div>
             <div className="text-center mb-4">
               <div className="text-5xl mb-2">{viewMed.emoji || "💊"}</div>
               <h3 className="text-xl font-black" style={{ color: C.text }}>{viewMed.name}</h3>
               <Badge label={MED_CATS.find(c => c.id === viewMed.category)?.label || "Medicine"} color={C.primary} bg={C.primaryLt} />
             </div>
-            {[["💊 Dose", viewMed.dose], ["🔄 Frequency", viewMed.frequency], ["🍽️ With Food", viewMed.foodTiming], ["🩺 Doctor", viewMed.doctor], ["📅 Started", fmtDate(viewMed.startDate)], ["⏳ Duration", viewMed.duration], ["🔔 Alarm", viewMed.reminderEnabled ? `${viewMed.reminderHour}:${viewMed.reminderMin} ${viewMed.reminderAmPm}` : "Not set"]].filter(([, v]) => v).map(([k, v]) => (
+            {[
+              ["💊 Dose", viewMed.dose],
+              ["🔄 Frequency", viewMed.frequency],
+              ["🍽️ With Food", viewMed.foodTiming],
+              ["🌅 Timing", viewMed.timing?.map(t => SLOTS.find(s => s.id === t)?.label).join(", ")],
+              ["🩺 Doctor", viewMed.doctor],
+              ["📅 Started", fmtDate(viewMed.startDate)],
+              ["⏳ Duration", viewMed.duration],
+              ["🔔 Alarm", viewMed.reminderEnabled ? `${viewMed.reminderHour}:${viewMed.reminderMin} ${viewMed.reminderAmPm}` : "Not set"],
+            ].filter(([, v]) => v).map(([k, v]) => (
               <div key={k} className="flex justify-between py-2.5" style={{ borderBottom: `1px solid ${C.border}` }}>
                 <span className="text-sm" style={{ color: C.muted }}>{k}</span>
-                <span className="text-sm font-semibold" style={{ color: C.text }}>{v}</span>
+                <span className="text-sm font-semibold text-right ml-4" style={{ color: C.text }}>{v}</span>
               </div>
             ))}
             {viewMed.notes && <div className="mt-3 p-3 rounded-xl" style={{ backgroundColor: C.primaryLt }}><p className="text-sm" style={{ color: C.text }}>{viewMed.notes}</p></div>}
-            <div className="mt-4"><Btn onClick={() => deleteMed(viewMed.id)} variant="danger" full><Trash2 size={16} /> Move to Trash</Btn></div>
+            <div className="flex gap-3 mt-4">
+              <Btn onClick={() => { setEditMed(viewMed); setViewMed(null); }} variant="secondary" full>
+                <Edit2 size={16} /> Edit Medicine
+              </Btn>
+              <Btn onClick={() => deleteMed(viewMed.id)} variant="danger" full>
+                <Trash2 size={16} /> Delete
+              </Btn>
+            </div>
           </div>
+        )}
+      </Modal>
+
+      {/* EDIT medicine modal */}
+      <Modal open={!!editMed} onClose={() => setEditMed(null)} title="Edit Medicine">
+        {editMed && (
+          <AddMedForm
+            initialValues={editMed}
+            onSave={saveEdit}
+            onCancel={() => setEditMed(null)}
+            isEdit
+          />
         )}
       </Modal>
     </div>
   );
 }
 
-function AddMedForm({ onSave, onCancel }) {
-  const [f, setF] = useState({
+function AddMedForm({ onSave, onCancel, initialValues, isEdit }) {
+  const defaults = {
     name: "", category: "other", emoji: "💊", dose: "1 tablet",
     frequency: "Once daily", timing: ["morning"], foodTiming: "After meal",
     doctor: "", startDate: todayStr(), duration: "Permanent", notes: "",
     reminderEnabled: false, reminderHour: "8", reminderMin: "00", reminderAmPm: "AM",
-  });
+  };
+  // Pre-fill with existing values when editing
+  const [f, setF] = useState(initialValues ? { ...defaults, ...initialValues } : defaults);
   const u = (k, v) => setF(p => ({ ...p, [k]: v }));
   const toggleT = t => setF(p => ({ ...p, timing: p.timing.includes(t) ? p.timing.filter(x => x !== t) : [...p.timing, t] }));
 
@@ -1016,6 +1085,16 @@ function AddMedForm({ onSave, onCancel }) {
       }
     }
     onSave(f);
+  };
+
+  // Test alarm immediately so user knows it's working
+  const testAlarm = async () => {
+    const perm = await checkAlarmPermission();
+    if (perm !== "granted") await requestAlarmPermission();
+    fireWebNotification(
+      "🔔 Test Alarm — Life Care",
+      `${f.name || "Medicine"} — this is what your alarm will look like!`
+    );
   };
 
   return (
@@ -1124,10 +1203,16 @@ function AddMedForm({ onSave, onCancel }) {
               <p className="text-xs" style={{ color: C.muted }}>Alarm will ring at:</p>
               <p className="text-2xl font-black" style={{ color: C.warn }}>{f.reminderHour}:{f.reminderMin} {f.reminderAmPm}</p>
             </div>
+            {/* Test alarm button */}
+            <button onClick={testAlarm}
+              className="w-full mt-2 py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2"
+              style={{ backgroundColor: C.warnLt, color: C.warn }}>
+              🔔 Test — ring alarm now to check it works
+            </button>
             <p className="text-xs mt-2 text-center" style={{ color: C.muted }}>
               {isNative
                 ? "✅ This will ring on time even if the app is closed and the phone has no internet"
-                : "⚠️ In browser mode this only rings while the app is open. Install the native app for offline alarms even when closed."}
+                : "ℹ️ Alarm rings while app is open in browser. For alarms when app is closed, install the APK."}
             </p>
           </div>
         )}
@@ -1135,7 +1220,9 @@ function AddMedForm({ onSave, onCancel }) {
 
       <div className="flex gap-3">
         <Btn onClick={onCancel} variant="ghost" full>Cancel</Btn>
-        <Btn onClick={saveWithAlarm} full disabled={!f.name}><Plus size={16} /> Add Medicine</Btn>
+        <Btn onClick={saveWithAlarm} full disabled={!f.name}>
+          {isEdit ? <><Check size={16} /> Save Changes</> : <><Plus size={16} /> Add Medicine</>}
+        </Btn>
       </div>
     </div>
   );
@@ -1585,111 +1672,120 @@ function DoctorsScreen({ appData, updateData, onBack }) {
 
 function SyncScreen({ appData, user, onBack, onRestoreData, onSignInRequest }) {
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState(null); // { type: 'success'|'error', text }
+  const [msg, setMsg] = useState(null);
   const [online, setOnline] = useState(true);
   const [lastSync, setLastSync] = useState(LS.load("lastSync"));
+  const [tab, setTab] = useState("local"); // "local" | "google"
 
   useEffect(() => {
     getNetworkStatus().then(setOnline);
     return watchNetworkStatus(setOnline);
   }, []);
 
+  // ── LOCAL BACKUP: Export all data as a JSON file ──
+  const exportLocal = () => {
+    const json = JSON.stringify(appData, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `LifeCare-backup-${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMsg({ type: "success", text: "✅ Backup file downloaded! Save it to Google Drive for safekeeping." });
+  };
+
+  // ── LOCAL RESTORE: Import from a JSON backup file ──
+  const importLocal = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (!data.profile) { setMsg({ type: "error", text: "Invalid backup file — profile data missing." }); return; }
+        onRestoreData(data);
+        setMsg({ type: "success", text: "✅ Data restored from backup file!" });
+      } catch (err) {
+        setMsg({ type: "error", text: "Could not read file. Make sure it's a Life Care backup .json file." });
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // ── GOOGLE SYNC: push ──
   const doPush = async () => {
-    if (!online) { setMsg({ type: "error", text: "⚠️ No internet connection. Connect to WiFi/mobile data first." }); return; }
-    if (!user) { setMsg({ type: "error", text: "Sign in with Google first to sync." }); return; }
+    if (!online) { setMsg({ type: "error", text: "⚠️ Connect to WiFi or mobile data first." }); return; }
+    if (!user) { setMsg({ type: "error", text: "Sign in with Google first." }); return; }
     setBusy(true); setMsg(null);
     try {
       await pushToCloud(user.uid, appData);
       const now = new Date().toLocaleString("en-IN");
-      LS.save("lastSync", now);
-      setLastSync(now);
-      setMsg({ type: "success", text: "✅ All your data is backed up to Google Drive cloud!" });
-    } catch (e) {
-      setMsg({ type: "error", text: "Sync failed: " + e.message });
-    }
+      LS.save("lastSync", now); setLastSync(now);
+      setMsg({ type: "success", text: "✅ All data backed up to your Google account!" });
+    } catch (e) { setMsg({ type: "error", text: "Sync failed: " + e.message }); }
     setBusy(false);
   };
 
+  // ── GOOGLE SYNC: pull ──
   const doPull = async () => {
-    if (!online) { setMsg({ type: "error", text: "⚠️ No internet connection needed to restore data." }); return; }
-    if (!user) { setMsg({ type: "error", text: "Sign in with Google first to restore." }); return; }
+    if (!online) { setMsg({ type: "error", text: "⚠️ Connect to internet first." }); return; }
+    if (!user) { setMsg({ type: "error", text: "Sign in with Google first." }); return; }
     setBusy(true); setMsg(null);
     try {
       const cloud = await pullFromCloud(user.uid);
-      if (cloud) {
-        onRestoreData(cloud);
-        setMsg({ type: "success", text: "✅ Your data has been restored from the cloud!" });
-      } else {
-        setMsg({ type: "error", text: "No backup found yet for this Google account. Tap 'Backup Now' first." });
-      }
-    } catch (e) {
-      setMsg({ type: "error", text: "Restore failed: " + e.message });
-    }
+      if (cloud) { onRestoreData(cloud); setMsg({ type: "success", text: "✅ Data restored from your Google account!" }); }
+      else { setMsg({ type: "error", text: "No backup found for this Google account yet. Do a backup first." }); }
+    } catch (e) { setMsg({ type: "error", text: "Restore failed: " + e.message }); }
     setBusy(false);
   };
 
-  if (!FIREBASE_READY) {
-    // Setup guide fallback — shown until the developer adds real Firebase keys
-    return (
-      <div className="pb-10 overflow-y-auto" style={{ backgroundColor: C.bg }}>
-        <div className="px-5 pt-12 pb-4" style={{ background: "linear-gradient(135deg,#1A73E8,#4285F4)" }}>
-          <div className="flex items-center gap-3">
-            <button onClick={onBack} className="w-9 h-9 rounded-full flex items-center justify-center" style={{ backgroundColor: "rgba(255,255,255,0.2)" }}><ArrowLeft size={18} color="white" /></button>
-            <h1 className="text-2xl font-black text-white">Google Sync Setup</h1>
-          </div>
-        </div>
-        <div className="px-4 py-4">
-          <div className="p-4 rounded-2xl mb-4" style={{ backgroundColor: "#E8F0FE", border: "2px solid #1A73E8" }}>
-            <p className="text-base font-black mb-1" style={{ color: "#1A73E8" }}>☁️ One-time setup needed</p>
-            <p className="text-sm" style={{ color: C.muted }}>This connects the app to a free Google Firebase project so your data can sync. Takes about 10 minutes, totally free, browser only.</p>
-          </div>
-          {[
-            { n: "1", title: "Create Firebase Project (Free)", steps: ["Go to console.firebase.google.com", "Sign in with your Google account", "Click 'Create a project' → name it LifeCareApp → Continue → Continue → Create project"] },
-            { n: "2", title: "Enable Google Login", steps: ["In Firebase console → click 'Build' → 'Authentication'", "Click 'Get started' → click 'Google' under Sign-in providers", "Toggle Enable → pick support email → Save"] },
-            { n: "3", title: "Create Firestore Database", steps: ["In Firebase console → click 'Build' → 'Firestore Database'", "Click 'Create database' → 'Start in test mode' → Next → Enable"] },
-            { n: "4", title: "Register Your Web App", steps: ["Click ⚙️ (Settings) → 'Project settings'", "Scroll to 'Your apps' → click the '</>' web icon", "Nickname: LifeCare → Register app", "Copy the firebaseConfig values shown"] },
-            { n: "5", title: "Paste Into the Project", steps: ["Open src/firebase.js in the project files", "Replace the FIREBASE_CONFIG values with what you copied", "Save → rebuild → Google sync will work everywhere"] },
-          ].map(section => (
-            <Card key={section.n} className="p-4 mb-3">
-              <div className="flex items-start gap-3">
-                <div className="w-8 h-8 rounded-full flex items-center justify-center font-black text-white flex-shrink-0" style={{ backgroundColor: "#1A73E8" }}>{section.n}</div>
-                <div className="flex-1">
-                  <p className="font-bold text-sm mb-1" style={{ color: C.text }}>{section.title}</p>
-                  {section.steps.map((s, i) => <p key={i} className="text-xs mb-0.5" style={{ color: C.muted }}>• {s}</p>)}
-                </div>
-              </div>
-            </Card>
-          ))}
-        </div>
-      </div>
-    );
-  }
+  // Summary stats
+  const meds = (appData.medicines || []).filter(m => m.status === "active").length;
+  const bpCount = (appData.bp || []).length;
+  const labCount = (appData.labs || []).length;
 
   return (
     <div className="pb-10 overflow-y-auto" style={{ backgroundColor: C.bg }}>
       <div className="px-5 pt-12 pb-4" style={{ background: "linear-gradient(135deg,#1A73E8,#4285F4)" }}>
-        <div className="flex items-center gap-3 mb-2">
-          <button onClick={onBack} className="w-9 h-9 rounded-full flex items-center justify-center" style={{ backgroundColor: "rgba(255,255,255,0.2)" }}><ArrowLeft size={18} color="white" /></button>
-          <h1 className="text-2xl font-black text-white">Sync to Google</h1>
+        <div className="flex items-center gap-3 mb-3">
+          <button onClick={onBack} className="w-9 h-9 rounded-full flex items-center justify-center"
+            style={{ backgroundColor: "rgba(255,255,255,0.2)" }}><ArrowLeft size={18} color="white" /></button>
+          <div>
+            <h1 className="text-2xl font-black text-white">Backup & Sync</h1>
+            <p className="text-sm opacity-75 text-white">Your data is always saved locally on this phone</p>
+          </div>
         </div>
-        <span className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full" style={{ backgroundColor: online ? "rgba(255,255,255,0.25)" : "rgba(0,0,0,0.2)", color: "white", width: "fit-content" }}>
-          {online ? <Wifi size={12} /> : <WifiOff size={12} />} {online ? "Online — sync available" : "Offline — sync needs internet"}
-        </span>
+        {/* Tab switcher */}
+        <div className="flex gap-2">
+          <button onClick={() => setTab("local")}
+            className="flex-1 py-2.5 rounded-xl font-bold text-sm"
+            style={{ backgroundColor: tab === "local" ? "white" : "rgba(255,255,255,0.2)", color: tab === "local" ? "#1A73E8" : "white" }}>
+            📁 Local Backup
+          </button>
+          <button onClick={() => setTab("google")}
+            className="flex-1 py-2.5 rounded-xl font-bold text-sm"
+            style={{ backgroundColor: tab === "google" ? "white" : "rgba(255,255,255,0.2)", color: tab === "google" ? "#1A73E8" : "white" }}>
+            ☁️ Google Sync
+          </button>
+        </div>
       </div>
 
       <div className="px-4 py-4">
+        {/* Data Summary Card */}
         <Card className="p-4 mb-4">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl flex items-center justify-center" style={{ backgroundColor: "#E8F0FE" }}>
-              {user?.photoURL ? <img src={user.photoURL} alt="" className="w-14 h-14 rounded-2xl" /> : <span className="text-2xl">👤</span>}
-            </div>
-            <div className="flex-1">
-              <p className="font-bold text-base" style={{ color: C.text }}>{user ? user.displayName : "Not signed in"}</p>
-              <p className="text-sm" style={{ color: C.muted }}>{user ? user.email : "Sign in to enable sync"}</p>
-              {user
-                ? <span className="text-xs px-2 py-0.5 rounded-full font-semibold" style={{ backgroundColor: C.successLt, color: C.success }}>✅ Connected</span>
-                : <Btn onClick={onSignInRequest} sm style={{ marginTop: 6 }}>Sign in with Google</Btn>}
-            </div>
+          <p className="text-sm font-bold mb-2" style={{ color: C.text }}>📊 Your Saved Data</p>
+          <div className="grid grid-cols-3 gap-2">
+            {[["💊", meds, "Medicines"], ["❤️", bpCount, "BP Records"], ["🧪", labCount, "Lab Tests"]].map(([e, n, l]) => (
+              <div key={l} className="text-center p-2 rounded-xl" style={{ backgroundColor: C.primaryLt }}>
+                <p className="text-xl">{e}</p>
+                <p className="text-lg font-black" style={{ color: C.primary }}>{n}</p>
+                <p className="text-xs" style={{ color: C.muted }}>{l}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 p-2 rounded-xl text-center" style={{ backgroundColor: C.successLt }}>
+            <p className="text-xs font-bold" style={{ color: C.success }}>✅ All data saved locally on this phone — works fully offline</p>
           </div>
         </Card>
 
@@ -1699,36 +1795,86 @@ function SyncScreen({ appData, user, onBack, onRestoreData, onSignInRequest }) {
           </div>
         )}
 
-        {lastSync && <p className="text-xs text-center mb-3" style={{ color: C.muted }}>Last backed up: {lastSync}</p>}
+        {/* ── LOCAL BACKUP TAB ── */}
+        {tab === "local" && (
+          <div className="space-y-3">
+            <div className="p-4 rounded-2xl" style={{ backgroundColor: C.primaryLt, border: `2px solid ${C.primary}` }}>
+              <p className="text-sm font-black mb-1" style={{ color: C.primary }}>📁 Local Backup — works without internet</p>
+              <p className="text-xs" style={{ color: C.muted }}>Downloads all your data as a file. You can save it to Google Drive, WhatsApp, or email for safekeeping.</p>
+            </div>
 
-        <button onClick={doPush} disabled={busy || !user || !online}
-          className="w-full py-4 rounded-2xl font-bold text-base text-white flex items-center justify-center gap-2 mb-3 disabled:opacity-50"
-          style={{ backgroundColor: "#1A73E8" }}>
-          {busy ? "Working…" : <><Cloud size={18} /> Backup Now (Phone → Cloud)</>}
-        </button>
+            <button onClick={exportLocal}
+              className="w-full py-4 rounded-2xl font-bold text-base text-white flex items-center justify-center gap-2"
+              style={{ backgroundColor: C.primary }}>
+              ⬇️ Download Backup File
+            </button>
 
-        <button onClick={doPull} disabled={busy || !user || !online}
-          className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2 disabled:opacity-50"
-          style={{ backgroundColor: C.primaryLt, color: C.primary }}>
-          {busy ? "Working…" : <><RefreshCw size={18} /> Restore from Cloud (Cloud → Phone)</>}
-        </button>
+            <div className="p-4 rounded-2xl" style={{ backgroundColor: "#F8FAFF", border: `1px solid ${C.border}` }}>
+              <p className="text-sm font-bold mb-1" style={{ color: C.text }}>⬆️ Restore from Backup File</p>
+              <p className="text-xs mb-3" style={{ color: C.muted }}>Select a Life Care backup .json file that you downloaded earlier</p>
+              <label className="w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                style={{ backgroundColor: C.accentLt, color: C.accent }}>
+                <input type="file" accept=".json" onChange={importLocal} style={{ display: "none" }} />
+                📂 Choose Backup File to Restore
+              </label>
+            </div>
 
-        <Card className="p-4 mt-4">
-          <p className="text-sm font-bold mb-2" style={{ color: C.text }}>📦 What gets synced</p>
-          <div className="space-y-1.5">
-            {[["💊", "All Medicines & Alarms"], ["❤️", "BP, Sugar, Weight, SpO₂"], ["🧪", "Lab Reports & Values"], ["🩺", "Doctor & Appointment Records"], ["👤", "Profile & Emergency Card"]].map(([e, l]) => (
-              <div key={l} className="flex items-center gap-3 py-1" style={{ borderBottom: `1px solid ${C.border}` }}>
-                <span>{e}</span><p className="text-sm flex-1" style={{ color: C.text }}>{l}</p><Check size={14} style={{ color: C.success }} />
-              </div>
-            ))}
+            <div className="p-3 rounded-xl" style={{ backgroundColor: C.warnLt }}>
+              <p className="text-xs font-semibold" style={{ color: C.warn }}>
+                💡 Tip: After downloading, upload the file to your Google Drive or send to yourself on WhatsApp so you always have a safe copy.
+              </p>
+            </div>
           </div>
-        </Card>
+        )}
 
-        <div className="mt-4 p-3 rounded-xl" style={{ backgroundColor: C.warnLt }}>
-          <p className="text-xs font-semibold" style={{ color: C.warn }}>
-            ℹ️ Backup/Restore needs internet. Day-to-day use (medicines, alarms, vitals) works fully offline — only the sync buttons need a connection.
-          </p>
-        </div>
+        {/* ── GOOGLE SYNC TAB ── */}
+        {tab === "google" && (
+          <div className="space-y-3">
+            {!FIREBASE_READY ? (
+              <div>
+                <div className="p-4 rounded-2xl mb-3" style={{ backgroundColor: C.warnLt, border: `2px solid ${C.warn}` }}>
+                  <p className="text-base font-black mb-1" style={{ color: C.warn }}>⚙️ One-time setup needed</p>
+                  <p className="text-sm mb-2" style={{ color: C.text }}>Google Sync requires a free Firebase project (5 minutes). Until then, use Local Backup above — it works without any setup.</p>
+                  <p className="text-xs" style={{ color: C.muted }}>See the chat for step-by-step Firebase setup instructions.</p>
+                </div>
+                <div className="p-3 rounded-xl" style={{ backgroundColor: C.successLt }}>
+                  <p className="text-xs font-bold mb-1" style={{ color: C.success }}>✅ Your data is safe right now</p>
+                  <p className="text-xs" style={{ color: C.success }}>Everything is stored on this phone. Use the Local Backup tab to download a copy.</p>
+                </div>
+              </div>
+            ) : (
+              <>
+                <Card className="p-4">
+                  <div className="flex items-center gap-4">
+                    <div className="w-14 h-14 rounded-2xl flex items-center justify-center" style={{ backgroundColor: "#E8F0FE" }}>
+                      {user?.photoURL ? <img src={user.photoURL} alt="" style={{ width: 56, height: 56, borderRadius: 16 }} /> : <span className="text-2xl">👤</span>}
+                    </div>
+                    <div className="flex-1">
+                      <p className="font-bold" style={{ color: C.text }}>{user ? user.displayName : "Not signed in"}</p>
+                      <p className="text-sm" style={{ color: C.muted }}>{user ? user.email : "Sign in to enable sync"}</p>
+                      {!user && <button onClick={onSignInRequest} className="mt-2 px-4 py-2 rounded-xl font-bold text-sm text-white" style={{ backgroundColor: C.primary }}>Sign in with Google</button>}
+                      {user && <span className="text-xs font-bold px-2 py-1 rounded-full" style={{ backgroundColor: C.successLt, color: C.success }}>✅ Connected</span>}
+                    </div>
+                  </div>
+                </Card>
+                {lastSync && <p className="text-xs text-center" style={{ color: C.muted }}>Last synced: {lastSync}</p>}
+                <button onClick={doPush} disabled={busy || !user || !online}
+                  className="w-full py-4 rounded-2xl font-bold text-base text-white flex items-center justify-center gap-2 disabled:opacity-50"
+                  style={{ backgroundColor: "#1A73E8" }}>
+                  {busy ? "Working…" : <><Cloud size={18} /> Backup to Google Cloud</>}
+                </button>
+                <button onClick={doPull} disabled={busy || !user || !online}
+                  className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2 disabled:opacity-50"
+                  style={{ backgroundColor: C.primaryLt, color: C.primary }}>
+                  {busy ? "Working…" : <><RefreshCw size={18} /> Restore from Google Cloud</>}
+                </button>
+                <div className="p-3 rounded-xl" style={{ backgroundColor: C.warnLt }}>
+                  <p className="text-xs font-semibold" style={{ color: C.warn }}>ℹ️ Sync needs internet. All other features work offline.</p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1832,7 +1978,7 @@ export default function App() {
   const [user, setUser] = useState(null); // Firebase Google user, or null = offline/guest
   const medsRef = useRef([]);
 
-  // ── Load locally saved data (this is the offline source of truth) ──
+  // ── Load locally saved data (offline source of truth) ──
   useEffect(() => {
     const profile = LS.load("profile");
     if (profile) {
@@ -1841,7 +1987,10 @@ export default function App() {
       keys.forEach(k => { data[k] = LS.load(k) || []; });
       setAppData(data);
       medsRef.current = data.medicines || [];
-      setScreen("main");
+      // ← FIXED: Go to login/welcome screen even when profile exists.
+      // LoginScreen shows a "Continue as [name]" button for fast re-entry.
+      // This also handles the case where user wants to switch accounts.
+      setScreen("login");
       if (isNative) { createNotificationChannel().then(() => syncAllAlarms(data.medicines || [])); }
     }
     setReady(true);
@@ -1898,8 +2047,14 @@ export default function App() {
     setAppData(prev => ({ ...prev, [key]: value }));
   }, []);
 
-  // Guest path — no Google account, fully offline only
-  const handleContinueGuest = () => setScreen("setup");
+  // Guest / returning user path
+  const handleContinueGuest = (mode) => {
+    if (mode === "existing" && appData.profile) {
+      setScreen("main"); // fast re-entry with existing local data
+    } else {
+      setScreen("setup"); // new user — collect profile details
+    }
+  };
 
   // Google sign-in succeeded on the login screen
   const handleGoogleSignedIn = (googleUser, cloudData) => {
@@ -1958,7 +2113,7 @@ export default function App() {
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100vh", position: "relative", backgroundColor: C.bg, fontFamily: "system-ui,-apple-system,sans-serif" }}>
-      {screen === "login" && <LoginScreen onContinue={handleContinueGuest} onGoogleSignedIn={handleGoogleSignedIn} />}
+      {screen === "login" && <LoginScreen onContinue={handleContinueGuest} onGoogleSignedIn={handleGoogleSignedIn} existingProfile={appData.profile} />}
       {screen === "setup" && <ProfileSetup onComplete={handleSetup} />}
       {screen === "main" && appData.profile && <>
         {tab === "home" && <Dashboard appData={appData} updateData={updateData} setTab={setTab} />}
